@@ -122,7 +122,11 @@ class ReasoningLLM(nn.Module):
                 load_in_4bit=False,
                 trust_remote_code=True,
             )
-            self.tokenizer = tokenizer
+            # Unsloth returns a Processor for VL models; extract raw tokenizer for text-only SGR
+            if hasattr(tokenizer, 'tokenizer'):
+                self.tokenizer = tokenizer.tokenizer
+            else:
+                self.tokenizer = tokenizer
 
             if self.tokenizer.pad_token is None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token

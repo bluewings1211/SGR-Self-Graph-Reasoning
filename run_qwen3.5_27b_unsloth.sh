@@ -2,15 +2,21 @@
 # SGR × Qwen3.5-27B × Unsloth BF16 LoRA on DGX Spark
 # Expected VRAM: ~56 GB / 119 GB available
 # LoRA: attention + FFN layers (q/k/v/o_proj + gate/up/down_proj)
+#
+# Note: Base image (dgxspark-latest) ships transformers 4.57.1 which doesn't
+# support Qwen3.5 (model_type qwen3_5). We upgrade at runtime.
+# TODO: Pin to a newer image once Unsloth ships transformers >= 5.x
 
 docker run --gpus all --shm-size=32GB \
   --ulimit memlock=-1 --ulimit stack=67108864 \
   -v ~/Documents/SGR-Self-Graph-Reasoning:/workspace/sgr \
   -v ~/models:/workspace/models \
   --workdir /workspace/sgr \
+  --entrypoint bash \
   unsloth/unsloth:dgxspark-latest \
-  python train.py \
-    --project_name "SGR-Qwen3.5-27B-Unsloth" \
+  -c "pip install --break-system-packages --upgrade unsloth unsloth-zoo transformers 2>&1 | tail -3 && \
+  python -u train.py \
+    --project_name SGR-Qwen3.5-27B-Unsloth \
     --llm_model_name qwen3_5_27b \
     --dataset_name logiqa \
     --mode True \
@@ -28,4 +34,4 @@ docker run --gpus all --shm-size=32GB \
     --lora_target_modules q_proj k_proj v_proj o_proj gate_proj up_proj down_proj \
     --max_txt_len 2048 \
     --max_new_tokens 1024 \
-    --output_dir ./outputs/qwen3.5-27b-sgr-unsloth
+    --output_dir ./outputs/qwen3.5-27b-sgr-unsloth"
