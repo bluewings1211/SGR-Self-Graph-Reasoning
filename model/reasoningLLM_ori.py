@@ -35,6 +35,7 @@ model_path = {
     "llama_8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama_70b": "meta-llama/Llama-3.3-70B-Instruct",
     "qwen3_coder_next": "Qwen/Qwen3-Coder-Next",
+    "qwen3_5_27b": "Qwen/Qwen3.5-27B",
 }
 
 
@@ -107,6 +108,22 @@ class ReasoningLLM(nn.Module):
             # 單節點量化方案已棄用（BnB NF4 在 40% 處 OOM，AWQ materialized ~118GB）
             model_kwargs = {
                 "torch_dtype": torch.bfloat16,
+                "low_cpu_mem_usage": True,
+                "trust_remote_code": True,
+            }
+
+        elif self.model_name == "qwen3_5_27b":
+            # Qwen3.5-27B: 單節點 QLoRA 4-bit (~14GB weights)
+            # 混合架構 (Gated DeltaNet + MoE FFN)，LoRA 只 target attention layers
+            from transformers import BitsAndBytesConfig
+            bnb_config = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_use_double_quant=True,
+            )
+            model_kwargs = {
+                "quantization_config": bnb_config,
                 "low_cpu_mem_usage": True,
                 "trust_remote_code": True,
             }
