@@ -35,7 +35,7 @@ model_path = {
     "llama_8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama_70b": "meta-llama/Llama-3.3-70B-Instruct",
     "qwen3_coder_next": "Qwen/Qwen3-Coder-Next",
-    "qwen3_5_27b": "Qwen/Qwen3.5-27B",
+    "qwen3_5_27b": os.path.expanduser("~/models/Qwen3.5-27B"),
 }
 
 
@@ -115,6 +115,17 @@ class ReasoningLLM(nn.Module):
         elif self.model_name == "qwen3_5_27b":
             # Qwen3.5-27B: 單節點 QLoRA 4-bit (~14GB weights)
             # 混合架構 (Gated DeltaNet + MoE FFN)，LoRA 只 target attention layers
+            # DGX Spark unified memory: 需控制 max_memory 避免 mmap 競爭
+            import gc, subprocess
+            gc.collect()
+            torch.cuda.empty_cache()
+            try:
+                subprocess.run(["bash", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"],
+                              capture_output=True, timeout=5)
+                print("Dropped page caches before model loading")
+            except Exception:
+                pass
+
             from transformers import BitsAndBytesConfig
             bnb_config = BitsAndBytesConfig(
                 load_in_4bit=True,
@@ -126,6 +137,7 @@ class ReasoningLLM(nn.Module):
                 "quantization_config": bnb_config,
                 "low_cpu_mem_usage": True,
                 "trust_remote_code": True,
+                "device_map": {"": 0},  # 直接放 GPU 0，避免 auto 的複雜分配
             }
 
         else:
@@ -145,6 +157,8 @@ class ReasoningLLM(nn.Module):
 
         if _ds_active:
             print("DeepSpeed ZeRO-3 active: skipping device_map (DS manages sharding)")
+        elif "device_map" in model_kwargs:
+            print(f"Using pre-configured device_map: {model_kwargs['device_map']}")
         elif self.device == "cuda" and torch.cuda.is_available():
             num_devices = torch.cuda.device_count()
             print(f"Number of GPUs: {num_devices}\n")
