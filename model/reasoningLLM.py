@@ -25,7 +25,8 @@ if HF_TOKEN is None:
 model_path = {
     "llama_3b": "meta-llama/Llama-3.2-3B-Instruct",
     "llama_8b": "meta-llama/Meta-Llama-3-8B-Instruct",
-    "llama_70b": "meta-llama/Llama-3.3-70B-Instruct"
+    "llama_70b": "meta-llama/Llama-3.3-70B-Instruct",
+    "qwen3_coder_next": "Qwen/Qwen3-Coder-Next"
 }
 
 

@@ -62,7 +62,7 @@ def get_prompt(question: str) -> str:
 
 def get_dataset(dataset_name):
     if dataset_name == 'logiqa':
-        result_df = pd.read_csv(f'{PATH}/graph_data/graph_reasoning_data.csv')
+        result_df = pd.read_csv(f'{PATH}/datasets/training_data/graph_reasoning_data.csv')
         questions = result_df['Question'].values
         reasonings = result_df['Optimal Reasoning'].values
         labels = result_df['Label'].values

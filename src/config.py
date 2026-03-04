@@ -43,5 +43,9 @@ def parse_args():
     parser.add_argument("--top_k", type=int, default=None, help="Top-k sampling parameter")
     parser.add_argument("--num_beams", type=int, default=1, help="Number of beams for beam search")
 
+    # DeepSpeed
+    parser.add_argument("--deepspeed", type=str, default=None, help="DeepSpeed config JSON path")
+    parser.add_argument("--local_rank", type=int, default=-1, help="Local rank for distributed training")
+
     args = parser.parse_args()
     return args

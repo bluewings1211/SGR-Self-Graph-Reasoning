@@ -18,14 +18,23 @@ from peft import (
 import contextlib
 import torch.nn.functional as F
 
+# 禁用 Transformers 5.x 的 caching_allocator_warmup（單節點量化模式用）
+# DeepSpeed ZeRO-3 模式不需要，但保留以相容非 DeepSpeed 運行
+import transformers.modeling_utils as _mu
+if hasattr(_mu, 'caching_allocator_warmup'):
+    _mu.caching_allocator_warmup = lambda *args, **kwargs: None
+    print("✅ Disabled caching_allocator_warmup")
+
 HF_TOKEN = os.environ.get("HUGGINGFACE_HUB_TOKEN")
 if HF_TOKEN is None:
-    raise ValueError("Please set the HUGGINGFACE_HUB_TOKEN environment variable before running.")
+    print("⚠️  HUGGINGFACE_HUB_TOKEN 未設定（公開模型可選，但建議設定以避免下載限流）")
+    HF_TOKEN = None  # 允許為 None，公開模型可以不需要 token
 
 model_path = {
     "llama_3b": "meta-llama/Llama-3.2-3B-Instruct",
     "llama_8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama_70b": "meta-llama/Llama-3.3-70B-Instruct",
+    "qwen3_coder_next": "Qwen/Qwen3-Coder-Next",
 }
 
 
@@ -68,7 +77,7 @@ class ReasoningLLM(nn.Module):
             model_path_str,
             trust_remote_code=True,
             padding_side="left",
-            use_auth_token=HF_TOKEN
+            token=HF_TOKEN  # 使用 token 參數加速下載
         )
         
         # set pad_token
@@ -92,6 +101,16 @@ class ReasoningLLM(nn.Module):
                 "trust_remote_code": True,
             }
 
+        elif self.model_name == "qwen3_coder_next":
+            # Qwen3-Coder-Next 80B (MoE 512 experts)
+            # 雙節點 DeepSpeed ZeRO-3：BF16 分片，不需量化
+            # 單節點量化方案已棄用（BnB NF4 在 40% 處 OOM，AWQ materialized ~118GB）
+            model_kwargs = {
+                "torch_dtype": torch.bfloat16,
+                "low_cpu_mem_usage": True,
+                "trust_remote_code": True,
+            }
+
         else:
             model_kwargs = {
                 "dtype": torch.float16,
@@ -99,34 +118,70 @@ class ReasoningLLM(nn.Module):
                 "trust_remote_code": True,
             }
 
-        if self.device == "cuda" and torch.cuda.is_available():
+        # DeepSpeed ZeRO-3 管理權重分片，不設 device_map
+        _ds_active = False
+        try:
+            import torch.distributed as dist
+            _ds_active = dist.is_initialized()
+        except Exception:
+            pass
+
+        if _ds_active:
+            print("DeepSpeed ZeRO-3 active: skipping device_map (DS manages sharding)")
+        elif self.device == "cuda" and torch.cuda.is_available():
             num_devices = torch.cuda.device_count()
             print(f"Number of GPUs: {num_devices}\n")
-            max_memory = {}
             for i in range(num_devices):
-                #print
                 props = torch.cuda.get_device_properties(i)
                 total_mem = props.total_memory / (1024**3)
                 print(f"GPU {i}: {props.name}, Total Memory: {total_mem:.2f} GiB")
 
+            max_memory = {}
+            for i in range(num_devices):
                 total_memory = torch.cuda.get_device_properties(i).total_memory // (1024 ** 3)
-                max_memory[i] = f"{max(total_memory - 1, 2)}GiB"
-                
+                max_memory[i] = f"{max(total_memory - 15, 2)}GiB"
             model_kwargs["device_map"] = "auto"
             model_kwargs["max_memory"] = max_memory
+            print(f"Max memory config: {max_memory}")
         else:
             model_kwargs["device_map"] = None
             
-        model = AutoModelForCausalLM.from_pretrained(
-            model_path_str,
-            use_auth_token=HF_TOKEN,
-            **model_kwargs
-        )
+        # DeepSpeed ZeRO-3: 用 zero.Init() 在載入時分片，避免單節點 OOM
+        if _ds_active:
+            import deepspeed
+            import gc
+            import subprocess
+
+            # 載入前清理記憶體
+            gc.collect()
+            torch.cuda.empty_cache()
+            # Drop page cache to maximize available memory
+            try:
+                subprocess.run(["bash", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"],
+                              capture_output=True, timeout=5)
+                print("Dropped page caches before model loading")
+            except Exception:
+                pass
+
+            with deepspeed.zero.Init(config_dict_or_path=self.args.deepspeed):
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_path_str,
+                    token=HF_TOKEN,
+                    use_safetensors=True,
+                    **model_kwargs
+                )
+        else:
+            model = AutoModelForCausalLM.from_pretrained(
+                model_path_str,
+                token=HF_TOKEN,
+                **model_kwargs
+            )
 
         # model.resize_token_embeddings(len(self.tokenizer))
         
-        # Prepare model for k-bit training
-        model = prepare_model_for_kbit_training(model)
+        # prepare_model_for_kbit_training only needed for quantized models
+        if hasattr(model, "is_quantized") and model.is_quantized:
+            model = prepare_model_for_kbit_training(model)
 
         model.gradient_checkpointing_enable()
 
@@ -151,9 +206,15 @@ class ReasoningLLM(nn.Module):
     def __call__(self, batch):
         return self.forward(batch)
 
+    def _is_qwen_model(self):
+        return "qwen" in self.model_name.lower()
+
     def _find_assistant_start(self, input_ids):
-        assistant_token = self.tokenizer.encode("<|start_header_id|>assistant<|end_header_id|>\n\n", add_special_tokens=False)
-        
+        if self._is_qwen_model():
+            assistant_token = self.tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
+        else:
+            assistant_token = self.tokenizer.encode("<|start_header_id|>assistant<|end_header_id|>\n\n", add_special_tokens=False)
+
         for i in range(len(input_ids) - len(assistant_token) + 1):
             if torch.equal(input_ids[i:i+len(assistant_token)], torch.tensor(assistant_token).to(input_ids.device)):
                 return i + len(assistant_token)
@@ -164,11 +225,18 @@ class ReasoningLLM(nn.Module):
         input_texts = batch['input_text']
         target_texts = batch['target_text']
 
-        full_texts = [
-            f"<|start_header_id|>user<|end_header_id|>\n\n{input_text}<|eot_id|>"
-            f"<|start_header_id|>assistant<|end_header_id|>\n\n{target_text}<|eot_id|>"
-            for input_text, target_text in zip(input_texts, target_texts)
-        ]
+        if self._is_qwen_model():
+            full_texts = [
+                f"<|im_start|>user\n{input_text}<|im_end|>\n"
+                f"<|im_start|>assistant\n{target_text}<|im_end|>\n"
+                for input_text, target_text in zip(input_texts, target_texts)
+            ]
+        else:
+            full_texts = [
+                f"<|start_header_id|>user<|end_header_id|>\n\n{input_text}<|eot_id|>"
+                f"<|start_header_id|>assistant<|end_header_id|>\n\n{target_text}<|eot_id|>"
+                for input_text, target_text in zip(input_texts, target_texts)
+            ]
         
         inputs = self.tokenizer(
             full_texts,
@@ -200,11 +268,18 @@ class ReasoningLLM(nn.Module):
     def inference(self, data):
         input_texts = data['input_text']
 
-        prompts = [
-            f"<|start_header_id|>user<|end_header_id|>\n\n{text}<|eot_id|>"
-            f"<|start_header_id|>assistant<|end_header_id|>\n\n"
-            for text in input_texts
-        ]
+        if self._is_qwen_model():
+            prompts = [
+                f"<|im_start|>user\n{text}<|im_end|>\n"
+                f"<|im_start|>assistant\n"
+                for text in input_texts
+            ]
+        else:
+            prompts = [
+                f"<|start_header_id|>user<|end_header_id|>\n\n{text}<|eot_id|>"
+                f"<|start_header_id|>assistant<|end_header_id|>\n\n"
+                for text in input_texts
+            ]
 
         inputs = self.tokenizer(
             prompts,
@@ -277,7 +352,7 @@ class ReasoningLLM(nn.Module):
             model_path[self.model_name],
             trust_remote_code=True,
             padding_side="left",
-            use_auth_token=HF_TOKEN
+            token=HF_TOKEN  # 使用 token 參數加速下載
         )
 
         if tokenizer.pad_token is None:
@@ -288,7 +363,8 @@ class ReasoningLLM(nn.Module):
             model_path[self.model_name],
             torch_dtype=torch.float16,
             trust_remote_code=True,
-            device_map="auto" if self.device == "cuda" else None
+            device_map="auto" if self.device == "cuda" else None,
+            token=HF_TOKEN  # 使用 token 參數加速下載
         )
         
         base_model.resize_token_embeddings(len(tokenizer))
@@ -309,7 +385,8 @@ class ReasoningLLM(nn.Module):
             model_path[self.model_name],
             torch_dtype=torch.float16,
             trust_remote_code=True,
-            device_map="auto" if self.device == "cuda" else None
+            device_map="auto" if self.device == "cuda" else None,
+            token=HF_TOKEN  # 使用 token 參數加速下載
         )
 
         print(f"[LoRA] Loading lora adapter from {lora_dir}")
@@ -324,8 +401,9 @@ class ReasoningLLM(nn.Module):
     
     def _clean_generated_text(self, text):
         special_tokens = [
-            '<|start_header_id|>', '<|end_header_id|>', 
-            '<|eot_id|>', '<|end_of_text|>'
+            '<|start_header_id|>', '<|end_header_id|>',
+            '<|eot_id|>', '<|end_of_text|>',
+            '<|im_start|>', '<|im_end|>',  # Qwen 格式
         ]
         
         for token in special_tokens:

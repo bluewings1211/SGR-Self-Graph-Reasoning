@@ -12,98 +12,126 @@ class Trainer:
         model,
         train_loader,
         val_loader,
-        args
+        args,
+        ds_config=None
     ):
         self.model = model
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.args = args
-        
-        # set optimizer
-        self.optimizer = torch.optim.AdamW(
-            self.model.parameters(),
-            lr=args.learning_rate,
-            weight_decay=args.weight_decay
-        )
-        
-        # set learning rate scheduler
-        num_training_steps = len(self.train_loader) * args.num_epochs
-        num_warmup_steps = int(args.warmup * num_training_steps)
+        self.use_deepspeed = ds_config is not None
 
-        self.scheduler = get_cosine_schedule_with_warmup(
-            self.optimizer,
-            num_warmup_steps=num_warmup_steps,
-            num_training_steps=num_training_steps,
-        )
-        
         # create output directory
         os.makedirs(args.output_dir, exist_ok=True)
-        
+
+        if self.use_deepspeed:
+            import deepspeed
+            # DeepSpeed Engine 取代手動 optimizer + scheduler
+            self.model_engine, self.optimizer, _, self.scheduler = deepspeed.initialize(
+                model=model.model,  # 底層 HF 模型
+                config=ds_config,
+                model_parameters=[p for p in model.model.parameters() if p.requires_grad],
+            )
+            # 替換底層模型為 DS engine，保留 ReasoningLLM wrapper
+            self.model.model = self.model_engine
+        else:
+            # 原始手動 optimizer + scheduler
+            self.optimizer = torch.optim.AdamW(
+                self.model.parameters(),
+                lr=args.learning_rate,
+                weight_decay=args.weight_decay
+            )
+            num_training_steps = len(self.train_loader) * args.num_epochs
+            num_warmup_steps = int(args.warmup * num_training_steps)
+            self.scheduler = get_cosine_schedule_with_warmup(
+                self.optimizer,
+                num_warmup_steps=num_warmup_steps,
+                num_training_steps=num_training_steps,
+            )
+
     def train(self):
         """train model"""
         self.model.train()
         best_val_loss = float('inf')
         patience_counter = 0
-        
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+
         for epoch in range(self.args.num_epochs):
-            print(f"Epoch {epoch+1}/{self.args.num_epochs}")
-            
+            if local_rank == 0:
+                print(f"Epoch {epoch+1}/{self.args.num_epochs}")
+
+            # DistributedSampler 需要設定 epoch 以確保每個 epoch 的 shuffle 不同
+            if hasattr(self.train_loader, 'sampler') and hasattr(self.train_loader.sampler, 'set_epoch'):
+                self.train_loader.sampler.set_epoch(epoch)
+
             train_loss = self.train_epoch()
-            print(f"Training Loss: {train_loss:.4f}")
-            
+            if local_rank == 0:
+                print(f"Training Loss: {train_loss:.4f}")
+
             # evaluate
             if self.val_loader:
                 val_loss, samples, acc = self.evaluate()
-                print(f"Validation Loss: {val_loss:.4f}")
-                print(f"Validation Accuracy: {acc*100:.2f}%")
+                if local_rank == 0:
+                    print(f"Validation Loss: {val_loss:.4f}")
+                    print(f"Validation Accuracy: {acc*100:.2f}%")
 
-                for s in samples:
-                    print("Input:", s["input"])
-                    print("Target:", s["target"])
-                    print("Generated:", s["generated"])
-                    print("="*80)
-                
+                    for s in samples:
+                        print("Input:", s["input"])
+                        print("Target:", s["target"])
+                        print("Generated:", s["generated"])
+                        print("="*80)
+
                 # save best model
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
                     patience_counter = 0
-                    self.model.save_lora(f'{self.args.output_dir}/{self.args.project_name}_{self.args.seed}_{self.args.llm_model_name}/best_model')
+                    if local_rank == 0:
+                        self.model.save_lora(f'{self.args.output_dir}/{self.args.project_name}_{self.args.seed}_{self.args.llm_model_name}/best_model')
                 else:
                     patience_counter += 1
-                
+
                 # early stopping
                 if patience_counter >= self.args.patience:
-                    print("Early stopping triggered")
+                    if local_rank == 0:
+                        print("Early stopping triggered")
                     break
-    
+
     def train_epoch(self):
         """train one epoch"""
         self.model.train()
         total_loss = 0
-        self.optimizer.zero_grad()
-        
-        for step, batch in enumerate(tqdm(self.train_loader, desc="Training")):
-            # forward + mixed precision
-            with self.model.maybe_autocast():
-                outputs = self.model(batch)
-                loss = outputs["loss"] / self.args.grad_steps 
 
-            # backward
-            loss.backward()
+        if self.use_deepspeed:
+            # DeepSpeed 管理 gradient accumulation、clipping、optimizer step
+            for step, batch in enumerate(tqdm(self.train_loader, desc="Training")):
+                with self.model.maybe_autocast(dtype=torch.bfloat16):
+                    outputs = self.model(batch)
+                    loss = outputs["loss"]
 
-            if (step + 1) % self.args.grad_steps == 0 or (step + 1) == len(self.train_loader):
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+                self.model_engine.backward(loss)
+                self.model_engine.step()
+                total_loss += loss.item()
+        else:
+            # 原始手動訓練邏輯
+            self.optimizer.zero_grad()
+            for step, batch in enumerate(tqdm(self.train_loader, desc="Training")):
+                with self.model.maybe_autocast():
+                    outputs = self.model(batch)
+                    loss = outputs["loss"] / self.args.grad_steps
 
-                # update parameters
-                self.optimizer.step()
-                self.scheduler.step()
-                self.optimizer.zero_grad()
+                loss.backward()
 
-            total_loss += loss.item() * self.args.grad_steps
+                if (step + 1) % self.args.grad_steps == 0 or (step + 1) == len(self.train_loader):
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+                    self.optimizer.step()
+                    self.scheduler.step()
+                    self.optimizer.zero_grad()
+
+                total_loss += loss.item() * self.args.grad_steps
 
         avg_loss = total_loss / len(self.train_loader)
         return avg_loss
-    
+
     def evaluate(self):
         """evaluate model"""
         self.model.eval()
@@ -112,14 +140,14 @@ class Trainer:
 
         correct = 0
         total = 0
-        
+
         with torch.no_grad():
             for i, batch in enumerate(tqdm(self.val_loader, desc="Evaluating")):
                 with self.model.maybe_autocast():
                     outputs = self.model(batch)
                     loss = outputs["loss"]
                     total_loss += loss.item()
-                
+
                     input_texts = batch["input_text"]
                     target_texts = batch["target_text"]
                     labels = batch["label"]
@@ -139,15 +167,15 @@ class Trainer:
                             })
 
         acc = correct / total if total > 0 else 0.0
-    
+
         return total_loss / len(self.val_loader), generations, acc
-    
+
     def compute_metrics(self, predictions, labels):
         """calculate metrics"""
         # parse predictions and labels
         parsed_preds = []
         parsed_labels = []
-        
+
         for pred, label in zip(predictions, labels):
             # convert to int
             try:
@@ -157,13 +185,13 @@ class Trainer:
                 # if conversion fails, count as wrong prediction
                 pred_answer = -1
                 true_answer = -1
-                
+
             parsed_preds.append(pred_answer)
             parsed_labels.append(true_answer)
-        
+
         # calculate accuracy using sklearn
         accuracy = accuracy_score(parsed_labels, parsed_preds)
-        
+
         return {
             'accuracy': accuracy
         }
