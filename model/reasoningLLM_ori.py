@@ -7,7 +7,7 @@ import re
 from typing import List, Dict, Any, Optional
 import numpy as np
 from transformers import (
-    AutoTokenizer, 
+    AutoTokenizer,
     AutoModelForCausalLM
 )
 from peft import (
@@ -15,27 +15,24 @@ from peft import (
     get_peft_model,
     prepare_model_for_kbit_training, PeftModel
 )
+from unsloth import FastLanguageModel
 import contextlib
 import torch.nn.functional as F
-
-# 禁用 Transformers 5.x 的 caching_allocator_warmup（單節點量化模式用）
-# DeepSpeed ZeRO-3 模式不需要，但保留以相容非 DeepSpeed 運行
-import transformers.modeling_utils as _mu
-if hasattr(_mu, 'caching_allocator_warmup'):
-    _mu.caching_allocator_warmup = lambda *args, **kwargs: None
-    print("✅ Disabled caching_allocator_warmup")
 
 HF_TOKEN = os.environ.get("HUGGINGFACE_HUB_TOKEN")
 if HF_TOKEN is None:
     print("⚠️  HUGGINGFACE_HUB_TOKEN 未設定（公開模型可選，但建議設定以避免下載限流）")
     HF_TOKEN = None  # 允許為 None，公開模型可以不需要 token
 
+_container_model_path = "/workspace/models/Qwen3.5-27B"
+_local_model_path = os.path.expanduser("~/models/Qwen3.5-27B")
+
 model_path = {
     "llama_3b": "meta-llama/Llama-3.2-3B-Instruct",
     "llama_8b": "meta-llama/Meta-Llama-3-8B-Instruct",
     "llama_70b": "meta-llama/Llama-3.3-70B-Instruct",
     "qwen3_coder_next": "Qwen/Qwen3-Coder-Next",
-    "qwen3_5_27b": os.path.expanduser("~/models/Qwen3.5-27B"),
+    "qwen3_5_27b": _container_model_path if os.path.exists(_container_model_path) else _local_model_path,
 }
 
 
@@ -53,7 +50,7 @@ class ReasoningLLM(nn.Module):
         self.max_length = args.max_txt_len
         self.max_new_tokens = args.max_new_tokens
         
-        # Set LoRA config
+        # Set LoRA config (used by non-Unsloth models)
         self.lora_config = LoraConfig(
                 r=args.lora_r,
                 lora_alpha=args.lora_alpha,
@@ -113,32 +110,41 @@ class ReasoningLLM(nn.Module):
             }
 
         elif self.model_name == "qwen3_5_27b":
-            # Qwen3.5-27B: 單節點 QLoRA 4-bit (~14GB weights)
-            # 混合架構 (Gated DeltaNet + MoE FFN)，LoRA 只 target attention layers
-            # DGX Spark unified memory: 需控制 max_memory 避免 mmap 競爭
-            import gc, subprocess
-            gc.collect()
-            torch.cuda.empty_cache()
-            try:
-                subprocess.run(["bash", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"],
-                              capture_output=True, timeout=5)
-                print("Dropped page caches before model loading")
-            except Exception:
-                pass
+            # Qwen3.5-27B via Unsloth: BF16 LoRA (~56GB on DGX Spark 119GB)
+            # FastLanguageModel handles loading + PEFT setup in one go
+            model_path_str = model_path[self.model_name]
+            print(f"Loading Qwen3.5-27B via Unsloth FastLanguageModel: {model_path_str}")
 
-            from transformers import BitsAndBytesConfig
-            bnb_config = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-                bnb_4bit_use_double_quant=True,
+            model, tokenizer = FastLanguageModel.from_pretrained(
+                model_name=model_path_str,
+                max_seq_length=self.args.max_txt_len,
+                dtype=torch.bfloat16,
+                load_in_4bit=False,
+                trust_remote_code=True,
             )
-            model_kwargs = {
-                "quantization_config": bnb_config,
-                "low_cpu_mem_usage": True,
-                "trust_remote_code": True,
-                "device_map": {"": 0},  # 直接放 GPU 0，避免 auto 的複雜分配
-            }
+            self.tokenizer = tokenizer
+
+            if self.tokenizer.pad_token is None:
+                self.tokenizer.pad_token = self.tokenizer.eos_token
+
+            if self.args.mode:  # LoRA fine-tuning mode
+                print(">>> Unsloth LoRA")
+                model = FastLanguageModel.get_peft_model(
+                    model,
+                    r=self.args.lora_r,
+                    lora_alpha=self.args.lora_alpha,
+                    target_modules=self.args.lora_target_modules,
+                    lora_dropout=self.args.lora_dropout,
+                    bias="none",
+                    use_gradient_checkpointing="unsloth",
+                )
+                model.print_trainable_parameters()
+            else:
+                print(">>> No Lora")
+                for param in model.parameters():
+                    param.requires_grad = False
+
+            return model
 
         else:
             model_kwargs = {
@@ -321,16 +327,15 @@ class ReasoningLLM(nn.Module):
         ).to(self.device)
 
         with torch.no_grad():
-            with self.maybe_autocast():
-                outputs = self.model.generate(
-                    **inputs,
-                    max_new_tokens=self.max_new_tokens,
-                    do_sample=False,
-                    pad_token_id=self.tokenizer.pad_token_id,
-                    eos_token_id=self.tokenizer.eos_token_id,
-                    repetition_penalty=1.2,
-                    early_stopping=True
-                )
+            outputs = self.model.generate(
+                **inputs,
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+                pad_token_id=self.tokenizer.pad_token_id,
+                eos_token_id=self.tokenizer.eos_token_id,
+                repetition_penalty=1.2,
+                early_stopping=True
+            )
 
         generated_texts = [
             self.tokenizer.decode(ids[inputs.input_ids.shape[1]:], skip_special_tokens=False)

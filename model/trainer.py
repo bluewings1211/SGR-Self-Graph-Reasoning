@@ -104,9 +104,8 @@ class Trainer:
         if self.use_deepspeed:
             # DeepSpeed 管理 gradient accumulation、clipping、optimizer step
             for step, batch in enumerate(tqdm(self.train_loader, desc="Training")):
-                with self.model.maybe_autocast(dtype=torch.bfloat16):
-                    outputs = self.model(batch)
-                    loss = outputs["loss"]
+                outputs = self.model(batch)
+                loss = outputs["loss"]
 
                 self.model_engine.backward(loss)
                 self.model_engine.step()
@@ -115,9 +114,8 @@ class Trainer:
             # 原始手動訓練邏輯
             self.optimizer.zero_grad()
             for step, batch in enumerate(tqdm(self.train_loader, desc="Training")):
-                with self.model.maybe_autocast():
-                    outputs = self.model(batch)
-                    loss = outputs["loss"] / self.args.grad_steps
+                outputs = self.model(batch)
+                loss = outputs["loss"] / self.args.grad_steps
 
                 loss.backward()
 
@@ -143,28 +141,27 @@ class Trainer:
 
         with torch.no_grad():
             for i, batch in enumerate(tqdm(self.val_loader, desc="Evaluating")):
-                with self.model.maybe_autocast():
-                    outputs = self.model(batch)
-                    loss = outputs["loss"]
-                    total_loss += loss.item()
+                outputs = self.model(batch)
+                loss = outputs["loss"]
+                total_loss += loss.item()
 
-                    input_texts = batch["input_text"]
-                    target_texts = batch["target_text"]
-                    labels = batch["label"]
-                    if i < 20:
-                        outputs = self.model.inference(batch)
+                input_texts = batch["input_text"]
+                target_texts = batch["target_text"]
+                labels = batch["label"]
+                if i < 20:
+                    outputs = self.model.inference(batch)
 
-                        for ans, label in zip(outputs['answer'], labels):
-                            if ans.strip() == label.strip():
-                                correct += 1
-                            total += 1
+                    for ans, label in zip(outputs['answer'], labels):
+                        if ans.strip() == label.strip():
+                            correct += 1
+                        total += 1
 
-                        for inp, tgt, gen in zip(input_texts, target_texts, outputs['output_text']):
-                            generations.append({
-                                "input": inp,
-                                "target": tgt,
-                                "generated": gen,
-                            })
+                    for inp, tgt, gen in zip(input_texts, target_texts, outputs['output_text']):
+                        generations.append({
+                            "input": inp,
+                            "target": tgt,
+                            "generated": gen,
+                        })
 
         acc = correct / total if total > 0 else 0.0
 

@@ -18,7 +18,7 @@ def parse_args():
     parser.add_argument("--weight_decay", "--wd", type=float, default=0.01)
     parser.add_argument("--grad_steps", type=int, default=4)
     parser.add_argument("--patience", type=int, default=1)
-    parser.add_argument("--warmup", type=int, default=0.05)
+    parser.add_argument("--warmup", type=float, default=0.05)
     # parser.add_argument("--gradient_accumulation_steps", type=int, default=16)
 
     # LLM
@@ -28,7 +28,7 @@ def parse_args():
     parser.add_argument("--lora_r", type=int, default=8)
     parser.add_argument("--lora_alpha", type=int, default=16)
     parser.add_argument("--lora_dropout", type=float, default=0.1)
-    parser.add_argument("--lora_target_modules", type=str, nargs="+", default=['q_proj', 'v_proj'])
+    parser.add_argument("--lora_target_modules", type=str, nargs="+", default=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'])
     # parser.add_argument("--load_in_8bit", action="store_true")
     # parser.add_argument("--device", type=str, default="auto")
 
