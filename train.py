@@ -45,10 +45,18 @@ def main(args):
                                   shuffle=True, collate_fn=collate_fn)
 
     val_loader = DataLoader(val_dataset, batch_size=args.batch_size,
-                            shuffle=False, collate_fn=collate_fn)
+                            shuffle=False, collate_fn=collate_fn, drop_last=True)
 
     # 4. Model Building
     model = ReasoningLLM(args)
+
+    # 4.5 Cross-phase warm start: load LoRA weights from previous phase
+    if args.init_lora_from:
+        if local_rank == 0:
+            print(f"[LCL] Loading LoRA weights from previous phase: {args.init_lora_from}")
+        model.load_lora_weights(args.init_lora_from)
+        if local_rank == 0:
+            print(f"[LCL] Cross-phase warm start complete")
 
     # 5. Training
     ds_config = None

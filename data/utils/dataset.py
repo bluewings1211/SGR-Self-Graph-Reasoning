@@ -61,6 +61,29 @@ def get_prompt(question: str) -> str:
 
 
 def get_dataset(dataset_name):
+    # Curriculum phase datasets (phase1, phase2, phase3, phase4, all_phases)
+    curriculum_names = {'phase1', 'phase2', 'phase3', 'phase4', 'all_phases'}
+    if dataset_name in curriculum_names:
+        csv_path = f'{PATH}/datasets/curriculum/{dataset_name}.csv'
+        result_df = pd.read_csv(csv_path)
+        questions = result_df['Question'].values
+        reasonings = result_df['Optimal Reasoning'].values
+        labels = result_df['Label'].values
+        return questions, reasonings, labels
+
+    # Multi-phase curriculum: "phase1+phase2" or "phase1+phase2+phase3"
+    if '+' in dataset_name and all(p.strip() in curriculum_names for p in dataset_name.split('+')):
+        dfs = []
+        for phase in dataset_name.split('+'):
+            phase = phase.strip()
+            csv_path = f'{PATH}/datasets/curriculum/{phase}.csv'
+            dfs.append(pd.read_csv(csv_path))
+        result_df = pd.concat(dfs, ignore_index=True)
+        questions = result_df['Question'].values
+        reasonings = result_df['Optimal Reasoning'].values
+        labels = result_df['Label'].values
+        return questions, reasonings, labels
+
     if dataset_name == 'logiqa':
         result_df = pd.read_csv(f'{PATH}/datasets/training_data/graph_reasoning_data.csv')
         questions = result_df['Question'].values

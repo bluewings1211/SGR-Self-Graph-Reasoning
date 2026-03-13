@@ -1,0 +1,24 @@
+{
+  "tag_a": "baseline",
+  "tag_b": "lora",
+  "datasets": {
+    "nsalr": {
+      "accuracy_a": 0.7646666666666667,
+      "accuracy_b": 0.7086666666666667
+    },
+    "proverqa-easy": {
+      "accuracy_a": 0.85,
+      "accuracy_b": 0.844
+    },
+    "proverqa-hard": {
+      "accuracy_a": 0.68,
+      "accuracy_b": 0.566
+    },
+    "proverqa-medium": {
+      "accuracy_a": 0.748,
+      "accuracy_b": 0.694
+    }
+  },
+  "overall_accuracy_a": 76.2,
+  "overall_accuracy_b": 70.5
+}

@@ -1,0 +1,38 @@
+{
+  "phases": {
+    "phase1": {
+      "count": 360,
+      "locm_range": [
+        0,
+        6
+      ],
+      "file": "phase1.csv"
+    },
+    "phase2": {
+      "count": 364,
+      "locm_range": [
+        6,
+        10
+      ],
+      "file": "phase2.csv"
+    },
+    "phase3": {
+      "count": 272,
+      "locm_range": [
+        10,
+        15
+      ],
+      "file": "phase3.csv"
+    },
+    "phase4": {
+      "count": 8540,
+      "locm_range": [
+        15,
+        30
+      ],
+      "file": "phase4.csv"
+    }
+  },
+  "excluded_locm_gte_30": 1053,
+  "total": 9536
+}

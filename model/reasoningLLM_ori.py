@@ -110,16 +110,16 @@ class ReasoningLLM(nn.Module):
             }
 
         elif self.model_name == "qwen3_5_27b":
-            # Qwen3.5-27B via Unsloth: BF16 LoRA (~56GB on DGX Spark 119GB)
-            # FastLanguageModel handles loading + PEFT setup in one go
+            # Qwen3.5-27B via Unsloth: NF4 QLoRA + fla (~16GB base on DGX Spark 119GB)
+            # BF16 LoRA OOM'd at step 1636 due to unified memory + gradient offloading
             model_path_str = model_path[self.model_name]
-            print(f"Loading Qwen3.5-27B via Unsloth FastLanguageModel: {model_path_str}")
+            print(f"Loading Qwen3.5-27B via Unsloth FastLanguageModel (NF4): {model_path_str}")
 
             model, tokenizer = FastLanguageModel.from_pretrained(
                 model_name=model_path_str,
                 max_seq_length=self.args.max_txt_len,
                 dtype=torch.bfloat16,
-                load_in_4bit=False,
+                load_in_4bit=True,
                 trust_remote_code=True,
             )
             # Unsloth returns a Processor for VL models; extract raw tokenizer for text-only SGR
@@ -140,7 +140,7 @@ class ReasoningLLM(nn.Module):
                     target_modules=self.args.lora_target_modules,
                     lora_dropout=self.args.lora_dropout,
                     bias="none",
-                    use_gradient_checkpointing="unsloth",
+                    use_gradient_checkpointing=True,  # NOT "unsloth" — CPU offload harmful on unified memory
                 )
                 model.print_trainable_parameters()
             else:
@@ -368,6 +368,19 @@ class ReasoningLLM(nn.Module):
         self.model.save_pretrained(save_dir)
         self.tokenizer.save_pretrained(save_dir)
         print(f"[LoRA] adapter saved to {save_dir}")
+
+    def load_lora_weights(self, ckpt_dir: str):
+        """Load LoRA adapter weights from a checkpoint directory (in-place)."""
+        from peft import set_peft_model_state_dict
+        import safetensors.torch
+        weights_path = os.path.join(ckpt_dir, "adapter_model.safetensors")
+        if os.path.exists(weights_path):
+            state_dict = safetensors.torch.load_file(weights_path, device=str(self.device))
+        else:
+            bin_path = os.path.join(ckpt_dir, "adapter_model.bin")
+            state_dict = torch.load(bin_path, map_location=self.device, weights_only=True)
+        set_peft_model_state_dict(self.model, state_dict)
+        print(f"[LoRA] weights loaded from {ckpt_dir}")
 
 
     def load_lora(self, lora_dir: str):

@@ -43,6 +43,14 @@ def parse_args():
     parser.add_argument("--top_k", type=int, default=None, help="Top-k sampling parameter")
     parser.add_argument("--num_beams", type=int, default=1, help="Number of beams for beam search")
 
+    # Checkpointing
+    parser.add_argument("--checkpoint_steps", type=int, default=500, help="Save mid-epoch checkpoint every N steps (0 to disable)")
+    parser.add_argument("--eval_inference_batches", type=int, default=5, help="Number of eval batches to run model.generate() on (memory-heavy)")
+
+    # Curriculum Learning
+    parser.add_argument("--init_lora_from", type=str, default=None,
+                        help="Load LoRA weights from a previous phase checkpoint before training (cross-phase warm start)")
+
     # DeepSpeed
     parser.add_argument("--deepspeed", type=str, default=None, help="DeepSpeed config JSON path")
     parser.add_argument("--local_rank", type=int, default=-1, help="Local rank for distributed training")

@@ -1,0 +1,24 @@
+{
+  "tag_a": "lora",
+  "tag_b": "lcl-lora",
+  "datasets": {
+    "nsalr": {
+      "accuracy_a": 0.7086666666666667,
+      "accuracy_b": 0.752
+    },
+    "proverqa-easy": {
+      "accuracy_a": 0.844,
+      "accuracy_b": 0.86
+    },
+    "proverqa-hard": {
+      "accuracy_a": 0.566,
+      "accuracy_b": 0.64
+    },
+    "proverqa-medium": {
+      "accuracy_a": 0.694,
+      "accuracy_b": 0.746
+    }
+  },
+  "overall_accuracy_a": 70.5,
+  "overall_accuracy_b": 75.03333333333333
+}

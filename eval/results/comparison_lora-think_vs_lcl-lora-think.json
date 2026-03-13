@@ -1,0 +1,24 @@
+{
+  "tag_a": "lora-think",
+  "tag_b": "lcl-lora-think",
+  "datasets": {
+    "nsalr": {
+      "accuracy_a": 0.84,
+      "accuracy_b": 0.86
+    },
+    "proverqa-easy": {
+      "accuracy_a": 0.92,
+      "accuracy_b": 0.96
+    },
+    "proverqa-hard": {
+      "accuracy_a": 0.56,
+      "accuracy_b": 0.74
+    },
+    "proverqa-medium": {
+      "accuracy_a": 0.78,
+      "accuracy_b": 0.82
+    }
+  },
+  "overall_accuracy_a": 77.5,
+  "overall_accuracy_b": 84.5
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "dataset": "proverqa-easy",
+    "mode": "direct",
+    "total": 500,
+    "correct": 430,
+    "accuracy": 0.86
+  },
+  {
+    "dataset": "proverqa-medium",
+    "mode": "direct",
+    "total": 500,
+    "correct": 373,
+    "accuracy": 0.746
+  },
+  {
+    "dataset": "proverqa-hard",
+    "mode": "direct",
+    "total": 500,
+    "correct": 320,
+    "accuracy": 0.64
+  },
+  {
+    "dataset": "nsalr",
+    "mode": "direct",
+    "total": 1500,
+    "correct": 1128,
+    "accuracy": 0.752
+  }
+]
