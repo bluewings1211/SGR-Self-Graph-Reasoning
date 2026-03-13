@@ -17,6 +17,14 @@
 
 set -e
 
+echo "[0/4] Upgrading transformers + peft for Qwen3.5 support..."
+pip install --break-system-packages -q --upgrade "transformers>=4.52" peft 2>&1 | tail -3
+# Fallback: install from git if Qwen3.5 still not recognized
+python3 -c "from transformers import AutoConfig; AutoConfig.from_pretrained('/workspace/models/Qwen3.5-27B', trust_remote_code=True)" 2>/dev/null || {
+    echo "  PyPI version insufficient, installing from git..."
+    pip install --break-system-packages -q git+https://github.com/huggingface/transformers.git 2>&1 | tail -3
+}
+
 BASE_MODEL="/workspace/models/Qwen3.5-27B"
 LORA_PATH="/workspace/sgr/outputs/qwen3.5-27b-sgr-lcl/phase4/SGR-Qwen3.5-27B-LCL-phase4_42_qwen3_5_27b/best_model"
 OUTPUT_DIR="/workspace/models/Qwen3.5-27B-SGR-LCL"

@@ -14,5 +14,6 @@ docker run --gpus all --shm-size=32GB \
     -e LORA_PATH="/workspace/sgr/$LORA_PATH" \
     -e OUTPUT_DIR="/workspace/models/Qwen3.5-27B-SGR-LCL" \
     -w /workspace/sgr \
+    --entrypoint python3 \
     unsloth/unsloth:dgxspark-latest \
-    bash scripts/merge_lora.sh
+    scripts/merge_lora_manual.py
