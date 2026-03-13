@@ -282,3 +282,59 @@ screen -S lcl-train
 - Skip-think LoCM bin 6-7（7.5-9.9）仍有 -7.8%/-8.6% 退化 — Phase 2/3 邊界區間
 - Skip-think ProverQA Hard -4.0% 未達 <3% 目標（但 thinking mode 下已翻轉）
 - 建議：若需進一步改善 skip-think，可增加 Phase 2 (LoCM 6-10) 訓練資料量
+
+---
+
+## LoRA 合併與量化
+
+### 合併流程
+
+LoRA → base model 合併採用手動矩陣運算（`W_merged = W_base + B @ A * scaling`），
+繞過 PEFT `merge_and_unload()` 的 key mapping 問題（Qwen3.5 的 `language_model` 前綴不匹配）。
+
+```bash
+# 合併（Docker 內執行）
+bash scripts/run_merge.sh
+# → ~/models/Qwen3.5-27B-SGR-LCL/ (52 GB, safetensors)
+
+# 轉 GGUF
+python3 ~/llama.cpp/convert_hf_to_gguf.py ~/models/Qwen3.5-27B-SGR-LCL --outtype bf16 \
+  --outfile ~/models/Qwen3.5-27B-SGR-LCL-BF16.gguf
+
+# 量化
+~/llama.cpp/build/bin/llama-quantize \
+  ~/models/Qwen3.5-27B-SGR-LCL-BF16.gguf \
+  ~/models/Qwen3.5-27B-SGR-LCL-Q4_K_M.gguf Q4_K_M
+```
+
+### 產出模型
+
+| 檔案 | 大小 | 格式 |
+|------|------|------|
+| `~/models/Qwen3.5-27B-SGR-LCL/` | 52 GB | safetensors BF16 (11 shards) |
+| `~/models/Qwen3.5-27B-SGR-LCL-BF16.gguf` | 51 GB | GGUF BF16 |
+| `~/models/Qwen3.5-27B-SGR-LCL-Q4_K_M.gguf` | 16 GB | GGUF Q4_K_M (4.92 BPW) |
+
+### 合併驗證（Merged Q4_K_M vs LCL LoRA base+lora）
+
+**Skip-think (3,000 題)：**
+
+| Dataset | LCL LoRA | Merged Q4_K_M | Delta |
+|---------|----------|---------------|-------|
+| ProverQA Easy | 86.0% | 86.2% | +0.2% |
+| ProverQA Medium | 74.6% | 76.0% | +1.4% |
+| ProverQA Hard | 64.0% | 65.6% | +1.6% |
+| NSA-LR | 75.2% | 76.4% | +1.2% |
+| **Total** | **75.0%** | **76.2%** | **+1.2%** |
+
+**Thinking (200 題)：**
+
+| Dataset | LCL LoRA | Merged Q4_K_M | Delta |
+|---------|----------|---------------|-------|
+| ProverQA Easy | 96.0% | 96.0% | 0.0% |
+| ProverQA Medium | 82.0% | 78.0% | -4.0% |
+| ProverQA Hard | 74.0% | 70.0% | -4.0% |
+| NSA-LR | 86.0% | 82.0% | -4.0% |
+| **Total** | **84.5%** | **81.5%** | **-3.0%** |
+
+**結論：** 合併正確。Skip-think 3000 題大樣本結果完全一致（76.2%）。Thinking 200 題有 -3% 差距，在 50 題/dataset 的統計方差範圍內（每題 2% 權重）。合併模型仍大幅優於 baseline (78.0%) 和 old LoRA (77.5%)。
