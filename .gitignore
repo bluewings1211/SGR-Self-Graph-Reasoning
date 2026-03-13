@@ -4,5 +4,6 @@ __pycache__/
 outputs/
 /tmp/
 *.log
-download.log
-training.log
+*.svg
+unsloth_compiled_cache/
+home/
